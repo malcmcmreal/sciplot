@@ -143,6 +143,9 @@
               <option value="strip">Strip plot</option>
               <option value="swarm">Swarm plot</option>
             </optgroup>
+            <optgroup label="Geochronology">
+              <option value="radial">Radial plot (Galbraith)</option>
+            </optgroup>
           </select></div>
         <div class="row" id="xRow"><label for="x" id="xLabel">X column</label><select id="x" data-cfg></select></div>
         <p class="hint" id="groupHint" hidden>Choose a text column to split one series into groups, or leave as “(series)” to compare the Y series side by side.</p>
@@ -173,6 +176,52 @@
             <select id="polunit" data-cfg><option value="°">with °</option><option value="">plain numbers</option></select></div>
           </details>
           <p class="hint">X column → angle, Y column(s) → distance from the centre. X label labels the arc, Y label the radius.</p>
+        </div>
+        <div id="radialRows" hidden>
+          <div class="row"><label for="raderr">Errors are</label>
+            <select id="raderr" data-cfg>
+              <option value="1s">1σ, same units as the ages</option>
+              <option value="2s">2σ, same units as the ages</option>
+              <option value="1p">1σ, % of the age</option>
+              <option value="2p">2σ, % of the age</option>
+            </select></div>
+          <div class="row"><label for="radtrans">Transformation</label>
+            <select id="radtrans" data-cfg>
+              <option value="log">Logarithmic (central age)</option>
+              <option value="sqrt">Square root</option>
+              <option value="linear">Linear</option>
+            </select></div>
+          <div class="row"><label for="radmix">Mixture model</label>
+            <select id="radmix" data-cfg>
+              <option value="0">None</option>
+              <option value="2">2 components</option>
+              <option value="3">3 components</option>
+              <option value="4">4 components</option>
+              <option value="auto">Automatic (BIC)</option>
+              <option value="min">Minimum age model</option>
+            </select></div>
+          <label class="check" id="radpeakcolorRow"><input type="checkbox" id="radpeakcolor" data-cfg checked> Colour points by peak</label>
+          <div class="row"><label for="radbox">Statistics box</label>
+            <select id="radbox" data-cfg>
+              <option value="ul">Top left</option><option value="ur">Top right</option>
+              <option value="ll">Bottom left</option><option value="lr">Bottom right</option>
+              <option value="off">Hidden</option>
+            </select></div>
+          <details class="sub" id="subRadial">
+            <summary>More radial options</summary>
+          <div class="row"><label for="radunit">Age units</label><input type="text" id="radunit" data-cfg value="Ma" title="Shown on the arc, peaks and statistics; leave empty for none"></div>
+          <div class="row"><label>Arc age range</label><div class="pair"><input type="text" id="radarcmin" data-cfg placeholder="youngest"><input type="text" id="radarcmax" data-cfg placeholder="oldest"></div></div>
+          <div class="row"><label for="radnticks">Arc ticks (about)</label><input type="number" id="radnticks" data-cfg value="6" min="2" max="12"></div>
+          <div class="row"><label for="radz0">Centre line at age</label><input type="text" id="radz0" data-cfg placeholder="auto" title="Default: central age (log) or weighted mean (square root, linear)"></div>
+          <div class="row" id="radkmaxRow"><label for="radkmax">BIC: up to</label><input type="number" id="radkmax" data-cfg value="4" min="2" max="6" title="Largest number of peaks the automatic (BIC) fit may choose"></div>
+          <div class="row"><label for="radpeakpal">Peak colours</label>
+            <select id="radpeakpal" data-cfg><option value="">Orange, blue, green, pink</option><option value="okabe-ito">Okabe–Ito</option><option value="colorblind">Colour-blind (seaborn)</option><option value="Set1">Set1</option><option value="dark">Dark</option><option value="tab10">Tab10</option></select></div>
+          <div class="row"><label for="raddec">Decimals</label><input type="number" id="raddec" data-cfg value="1" min="0" max="4"></div>
+          <label class="check"><input type="checkbox" id="radband" data-cfg checked> ±2 band</label>
+          <label class="check"><input type="checkbox" id="radcentre" data-cfg checked> Line to the central age</label>
+          <label class="check" id="radtopRow"><input type="checkbox" id="radtop" data-cfg checked> Relative error (%) axis on top</label>
+          </details>
+          <p class="hint">In the series, <b>Ages</b> → the age column and <b>Age error</b> (under Error bars) → their uncertainties. Colour, size or shape the points by any column under <b>Colour</b> and <b>Markers</b>; untick “Colour points by peak” to colour a mixture by a column instead. Click points with the exclude tool to leave grains out.</p>
         </div>
         <div id="histRows" hidden>
           <div class="row"><label for="binmode">Bins</label>
@@ -863,6 +912,6 @@
       Source and issues: <a href="https://github.com/malcmcmreal/sciplot">github.com/malcmcmreal/sciplot</a>.</p>
   </footer>
 
-  <script type="module" src="app.js?v=53"></script>
+  <script type="module" src="app.js?v=54"></script>
 </body>
 </html>

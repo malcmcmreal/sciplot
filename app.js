@@ -1,7 +1,7 @@
 // SciPlot front end. All plotting happens in plotter.py (matplotlib via Pyodide);
 // this file handles the controls, file loading and the interactive overlay.
 
-const PY_VERSION = 37;          // bump with ?v= in index.html when plotter.py changes
+const PY_VERSION = 38;          // bump with ?v= in index.html when plotter.py changes
 const PREVIEW_DPI = 200;
 const LS_KEY = 'sciplot-settings';
 
@@ -708,7 +708,7 @@ const DIST = new Set(['hist', 'kde', 'box', 'violin', 'strip', 'swarm']);
 const GROUPED = new Set(['box', 'violin', 'strip', 'swarm']);
 const CATEGORICAL = new Set(['bar', ...GROUPED]);
 
-const TYPE_TITLES = { polar: 'Polar options', hist: 'Histogram options', kde: 'Density (KDE) options',
+const TYPE_TITLES = { radial: 'Radial plot options', polar: 'Polar options', hist: 'Histogram options', kde: 'Density (KDE) options',
   violin: 'Violin options', box: 'Box plot options' };
 function updateBadges() {
   const set = (id, t) => { const el = $('b-' + id); if (el) el.textContent = t; };
@@ -763,8 +763,27 @@ function updateVisibility() {
   const k = $('kind').value;
   const hist = k === 'hist', bar = k === 'bar', dist = DIST.has(k), grouped = GROUPED.has(k);
   const polar = k === 'polar';
-  const mappable = k === 'scatter' || k === 'linemarkers' || polar;
+  const radial = k === 'radial';
+  const mappable = k === 'scatter' || k === 'linemarkers' || polar || radial;
   $('polarRows').hidden = !polar;
+  $('radialRows').hidden = !radial;
+  $('radpeakcolorRow').hidden = ['0', 'min'].includes($('radmix').value);
+  $('radkmaxRow').hidden = $('radmix').value !== 'auto';
+  $('radtopRow').hidden = $('radtrans').value !== 'log';
+  {   // a radial plot has no statistics lines, fits or vectors; its series are ages ± errors
+    const st = document.querySelector('#plotTabs button[data-tt="stats"]');
+    st.hidden = radial;
+    if (radial && toolTab() === 'stats') setToolTab('plot');
+    const vec = $('vector').closest('label');
+    vec.hidden = radial;
+    if (vec.previousElementSibling?.classList.contains('subhead')) vec.previousElementSibling.hidden = radial;
+    document.querySelectorAll('.series').forEach((d) => {
+      const y = d.querySelector('.s-y'), ye = d.querySelector('.s-yerr');
+      if (y?.previousElementSibling) y.previousElementSibling.textContent = radial ? 'Ages' : 'Y';
+      if (ye?.previousElementSibling) ye.previousElementSibling.textContent = radial ? 'Age error' : 'Y error';
+      if (radial && ye && !ye.value) ye.closest('details').open = true;
+    });
+  }
   $('refcustom').hidden = $('refcolor').value !== 'custom';
   $('kdeLineRows').hidden = !(($('kind').value === 'hist' && $('histkde').checked) || $('kind').value === 'kde');
   $('kdecustom').hidden = $('kdecolor').value !== 'custom';
@@ -785,7 +804,7 @@ function updateVisibility() {
   $('groupOpts').hidden = !$('groupstats').checked;
   document.querySelectorAll('.series .s-src').forEach((el) => { el.hidden = !xyk; });
   $('polspanRow').hidden = $('polstyle').value !== 'quarter';
-  $('vecRows').hidden = !$('vector').checked;
+  $('vecRows').hidden = !$('vector').checked || radial;
   $('histRows').hidden = !hist;
   $('binwidthRow').hidden = $('binmode').value !== 'width';
   $('binsRow').hidden = $('binmode').value !== 'count';
@@ -804,36 +823,36 @@ function updateVisibility() {
   $('huelogRow').hidden = hc && !mappable;
   $('huerobustRow').hidden = $('huelogRow').hidden;
   $('sizeRangeRow').hidden = $('sizeby').value === '';
-  const xy = !dist && !bar;
+  const xy = !dist && !bar && !radial;
   $('refaxisRow').hidden = !xy;
   $('refwmeanRow').hidden = !xy;
   $('refwmeanHint').hidden = !xy;
-  $('vlinesRow').hidden = CATEGORICAL.has(k);
+  $('vlinesRow').hidden = CATEGORICAL.has(k) || radial;
   $('oneoneRow').hidden = !xy || polar;
   document.querySelectorAll('.series .s-look').forEach((el) => { el.hidden = GROUPED.has(k) || k === 'kde'; });
   // marker shape: shown for every plot type that draws markers (even with vectors on, so it is never lost)
-  document.querySelectorAll('.series .s-markerrow').forEach((el) => { el.hidden = !(k === 'scatter' || k === 'linemarkers' || polar); });
+  document.querySelectorAll('.series .s-markerrow').forEach((el) => { el.hidden = !(k === 'scatter' || k === 'linemarkers' || polar || radial); });
   document.querySelectorAll('.series .s-lsrow').forEach((el) => { el.hidden = !(k === 'line' || k === 'linemarkers' || k === 'step'); });
   // collapse the series "more" box away when nothing inside applies to this plot type
   document.querySelectorAll('.series .s-more').forEach((m) => {
     m.hidden = [...m.querySelectorAll(':scope > .row, :scope > .row2, :scope > .row3')].every((el) => el.hidden);
   });
   // the plot-type section only appears for types with their own options
-  const typeIds = ['polarRows', 'histRows', 'kdeRows', 'bwRow', 'violinRow', 'distpointsRow'];
+  const typeIds = ['radialRows', 'polarRows', 'histRows', 'kdeRows', 'bwRow', 'violinRow', 'distpointsRow'];
   $('sec-type').hidden = typeIds.every((id) => $(id).hidden);
   $('typeTitle').textContent = TYPE_TITLES[k] || 'Plot options';
   updateBadges();
   $('violinRow').hidden = k !== 'violin';
   $('distpointsRow').hidden = !(k === 'box' || k === 'violin');
-  $('xRow').hidden = hist || k === 'kde';
+  $('xRow').hidden = hist || k === 'kde' || radial;
   $('groupHint').hidden = !grouped;
   $('xLabel').textContent = grouped ? 'Group by' : polar ? 'Angle column' : 'X column';
   const blank = $('x').querySelector('option[value=""]');
   if (blank) blank.textContent = grouped ? '(series)' : '(row number)';
   $('ticksRow').hidden = $('theme').value !== 'publication';
   $('customSize').hidden = multi() || $('size').value !== 'custom';
-  document.querySelectorAll('.series .s-err').forEach((el, i) => { el.hidden = dist || (bar && i % 2 === 1); });
-  document.querySelectorAll('.series .s-fitrow').forEach((el) => { el.hidden = dist || bar; });
+  document.querySelectorAll('.series .s-err').forEach((el, i) => { el.hidden = dist || ((bar || radial) && i % 2 === 1); });
+  document.querySelectorAll('.series .s-fitrow').forEach((el) => { el.hidden = dist || bar || radial; });
 }
 
 // ---------------------------------------------------------------- config
@@ -1138,7 +1157,7 @@ function nearest(px, py_, maxDist = 10) {
         [qx, qy] = dataToPx(x, y);
       }
       const d = Math.hypot(qx - px, qy - py_);
-      if (d < bd) { bd = d; best = { row, x, y, ex, label: s.label, color: s.color, qx, qy }; }
+      if (d < bd) { bd = d; best = { row, x, y, ex, label: s.label, color: s.color, qx, qy, tip: s.tips?.[k] }; }
     }
   }
   return best;
@@ -1160,7 +1179,7 @@ function drawOverlay(mouse) {
     ctx.strokeRect(g.x0 * w - p, g.y0 * h - p, (g.x1 - g.x0) * w + 2 * p, (g.y1 - g.y0) * h + 2 * p);
     ctx.restore();
   }
-  if (mouse && inAxes(mouse[0], mouse[1]) && !drag) {
+  if (mouse && inAxes(mouse[0], mouse[1]) && !drag && last.kind !== 'radial') {
     ctx.strokeStyle = 'rgba(190,81,3,0.45)';
     ctx.setLineDash([3, 3]);
     ctx.lineWidth = 1;
@@ -1201,14 +1220,14 @@ canvas.addEventListener('mousemove', (e) => {
   }
   hover = nearest(mx, my);
   const tip = $('tip');
-  if (inAxes(mx, my)) {
+  if (inAxes(mx, my) && last.kind !== 'radial') {
     const [dx, dy] = pxToData(mx, my);
     $('readout').textContent = CATEGORICAL.has(last.kind) ? `y = ${fmt(dy)}` : `x = ${fmt(dx)}   y = ${fmt(dy)}`;
   } else $('readout').textContent = '';
   if (hover) {
     const rl = info.rowlabels ? `<b>${esc(info.rowlabels.values[hover.row])}</b> · ` : '';
     tip.innerHTML = `${rl}row ${hover.row + 1}${hover.ex ? ' (excluded)' : ''}<br>${esc(hover.label)}<br>` +
-      `x = ${fmt(hover.x)}, y = ${fmt(hover.y)}` + mappedValues(hover.row) +
+      (hover.tip ? esc(hover.tip) : `x = ${fmt(hover.x)}, y = ${fmt(hover.y)}`) + mappedValues(hover.row) +
       (tool === 'exclude' ? `<br><i>Click to ${hover.ex ? 'include' : 'exclude'}</i>` : '');
     tip.style.left = hover.qx + 'px';
     tip.style.top = hover.qy + 'px';
@@ -1242,7 +1261,7 @@ canvas.addEventListener('mousedown', (e) => {
       && my >= (g.y0 - 0.06) * h && my <= (g.y1 + 0.06) * h);
     if (hit >= 0 && hit !== figure.active) { activatePanel(hit); return; }
   }
-  if (tool === 'zoom' && inAxes(mx, my)) drag = { x0: mx, y0: my, x1: mx, y1: my, moved: false };
+  if (tool === 'zoom' && inAxes(mx, my) && last.kind !== 'radial') drag = { x0: mx, y0: my, x1: mx, y1: my, moved: false };
 });
 window.addEventListener('mouseup', (e) => {
   if (!last?.geom) return;

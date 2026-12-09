@@ -19,6 +19,9 @@ import pandas as pd
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
+import matplotlib.artist
+import matplotlib.text
+import matplotlib.font_manager
 from matplotlib.lines import Line2D
 from matplotlib.patches import Patch, Rectangle
 from matplotlib.ticker import AutoMinorLocator
@@ -1594,6 +1597,600 @@ def _distribution(ax, df, c, series, colors, xcol, msgs):
     ax.set_xlabel("")
 
 
+# ---------------------------------------------------------- radial plot (Galbraith)
+# Statistics ported from the Fission-Track Age Calculator (ftcalc.py), which follows IsoplotR:
+# central age (Galbraith 2005 eq. 6.9), normal_mixtures() (Galbraith & Green 1990) with BIC,
+# and the 3-parameter minimum age model (Galbraith 2005 sec. 6.11).
+RAD_TRANSFORMS = {
+    "log": (np.log, np.exp, lambda t, s: s / t, "log"),
+    "sqrt": (np.sqrt, np.square, lambda t, s: s / (2 * np.sqrt(t)), "square root"),
+    "linear": (lambda t: t, lambda z: z, lambda t, s: s, "linear"),
+}
+
+
+def _gammq(a, x):
+    """Regularised upper incomplete gamma Q(a, x) (Numerical Recipes gser/gcf)."""
+    if not (np.isfinite(a) and np.isfinite(x)) or a <= 0 or x < 0:
+        return float("nan")
+    if x == 0:
+        return 1.0
+    gln = math.lgamma(a)
+    if x < a + 1:
+        ap, s, d = a, 1.0 / a, 1.0 / a
+        for _ in range(1000):
+            ap += 1
+            d *= x / ap
+            s += d
+            if abs(d) < abs(s) * 1e-15:
+                break
+        return max(0.0, 1.0 - s * math.exp(-x + a * math.log(x) - gln))
+    b = x + 1 - a
+    c, d = 1e300, 1.0 / b
+    h = d
+    for i in range(1, 1000):
+        an = -i * (i - a)
+        b += 2
+        d = an * d + b
+        d = 1e-300 if abs(d) < 1e-300 else d
+        c = b + an / c
+        c = 1e-300 if abs(c) < 1e-300 else c
+        d = 1.0 / d
+        de = d * c
+        h *= de
+        if abs(de - 1) < 1e-15:
+            break
+    return math.exp(-x + a * math.log(x) - gln) * h
+
+
+def chi2_sf(x, k):
+    return _gammq(k / 2.0, x / 2.0)
+
+
+def central_age(t, st):
+    """Central age (Galbraith 2005, eq. 6.9), solved by bisection on log σ as in IsoplotR.
+    Returns (age, 1σ, dispersion %, χ², p(χ²) %)."""
+    t, st = np.asarray(t, float), np.asarray(st, float)
+    z, s = np.log(t), st / t
+
+    def mu_g(sig):
+        w = 1.0 / (sig ** 2 + s ** 2)
+        mu = np.sum(w * z) / np.sum(w)
+        return mu, np.sum(w ** 2 * (z - mu) ** 2) - np.sum(w), w
+
+    _, g0, _ = mu_g(0.0)
+    if len(z) < 2 or g0 <= 0:
+        sig = 0.0
+    else:
+        lo, hi = -14.0, math.log(10.0)
+        while mu_g(math.exp(hi))[1] > 0 and hi < 10:
+            hi += 1
+        for _ in range(200):
+            m = 0.5 * (lo + hi)
+            if mu_g(math.exp(m))[1] > 0:
+                lo = m
+            else:
+                hi = m
+            if hi - lo < 1e-12:
+                break
+        sig = math.exp(0.5 * (lo + hi))
+    mu, _, w = mu_g(sig)
+    ca = math.exp(mu)
+    chi2 = float(np.sum((z / s) ** 2) - np.sum(z / s ** 2) ** 2 / np.sum(1 / s ** 2))
+    p = 100 * chi2_sf(chi2, len(z) - 1) if len(z) > 1 else float("nan")
+    return ca, ca / math.sqrt(np.sum(w)), 100 * sig, chi2, p
+
+
+def normal_mixtures(z, sz, k):
+    """Port of IsoplotR normal_mixtures(): k-component mixture of normal means for estimates z with
+    standard errors sz, by EM. Returns sorted peaks, SEs, proportions, their SEs, log-likelihood and
+    each point's most likely component."""
+    z, sz = np.asarray(z, float), np.asarray(sz, float)
+    xu, yu = 1 / sz, z / sz
+    beta = np.linspace(z.min(), z.max(), k) if k > 1 else np.array([np.median(z)])
+    pii = np.full(k, 1.0 / k)
+    lnorm = lambda y, mu: -0.5 * (y - mu) ** 2 - 0.5 * math.log(2 * math.pi)
+
+    def logL(lp):
+        a0 = lp.max(1)
+        return float(np.sum(a0 + np.log(np.exp(lp - a0[:, None]).sum(1))))
+    L = -np.inf
+    for _ in range(1000):
+        lp = np.log(pii)[None, :] + lnorm(yu[:, None], beta[None, :] * xu[:, None])
+        piu = np.exp(lp - lp.max(1)[:, None])
+        piu /= piu.sum(1)[:, None]
+        pii = piu.mean(0)
+        beta = (piu * (xu * yu)[:, None]).sum(0) / (piu * (xu ** 2)[:, None]).sum(0)
+        lp = np.log(pii)[None, :] + lnorm(yu[:, None], beta[None, :] * xu[:, None])
+        newL = logL(lp)
+        if np.isfinite(L) and ((newL - L) / newL) ** 2 < 1e-20:
+            L = newL
+            break
+        L = newL
+    aiu = xu[:, None] * (yu[:, None] - beta[None, :] * xu[:, None])
+    biu = -(1 - (yu[:, None] - beta[None, :] * xu[:, None]) ** 2) * (xu ** 2)[:, None]
+    Cu = np.zeros((k, k))
+    for i in range(k):
+        for j in range(k):
+            Cu[i, j] = np.sum(piu[:, i] * piu[:, j] * aiu[:, i] * aiu[:, j] - (i == j) * biu[:, i] * piu[:, i])
+    if k > 1:
+        Au, Bu = np.zeros((k - 1, k - 1)), np.zeros((k - 1, k))
+        d = lambda i: piu[:, i] / pii[i] - piu[:, k - 1] / pii[k - 1]
+        for i in range(k - 1):
+            for j in range(k - 1):
+                Au[i, j] = np.sum(d(i) * d(j))
+            for j in range(k):
+                Bu[i, j] = np.sum(piu[:, j] * aiu[:, j] * (d(i) - (i == j) / pii[j] + (j == k - 1) / pii[k - 1]))
+        M = np.block([[Au, Bu], [Bu.T, Cu]])
+    else:
+        M = Cu
+    try:
+        E = np.linalg.inv(M)
+        se_beta = np.sqrt(np.abs(np.diag(E)[k - 1:2 * k - 1]))
+        if k > 1:
+            J = -np.ones((1, k - 1))
+            se_p = np.r_[np.sqrt(np.abs(np.diag(E)[:k - 1])), math.sqrt(abs((J @ E[:k - 1, :k - 1] @ J.T).item()))]
+        else:
+            se_p = np.zeros(1)
+    except np.linalg.LinAlgError:
+        se_beta, se_p = np.full(k, np.nan), np.full(k, np.nan)
+    order = np.argsort(beta)
+    return dict(peaks=beta[order], se=se_beta[order], props=pii[order], se_p=se_p[order], L=L,
+                membership=order.argsort()[piu.argmax(1)], k=k)
+
+
+def mixture_bic(z, sz, kmax=4):
+    """IsoplotR BIC_fit(): smallest k after which BIC stops improving."""
+    best, n = np.inf, len(z)
+    for k in range(1, kmax + 1):
+        try:
+            f = normal_mixtures(z, sz, k)
+        except Exception:
+            return max(k - 1, 1)
+        b = -2 * f["L"] + (2 * k - 1) * math.log(n)
+        if b < best:
+            best = b
+        else:
+            return k - 1
+    return kmax
+
+
+def _age_se(trans, peaks, se, ages):
+    return ages * se if trans == "log" else (2 * peaks * se if trans == "sqrt" else se)
+
+
+def mixture_fit(t, st, k, trans="log", kmax=4):
+    """Mixture of k ages fitted in the radial plot's transformed space; peaks returned as ages with 1σ."""
+    f, finv, sf, _ = RAD_TRANSFORMS[trans]
+    t, st = np.asarray(t, float), np.asarray(st, float)
+    z, sz = f(t), sf(t, st)
+    auto = k == "auto"
+    if auto:
+        k = mixture_bic(z, sz, kmax)
+    k = int(max(1, min(k, len(t) // 2 or 1)))
+    m = normal_mixtures(z, sz, k)
+    ages = finv(m["peaks"])
+    m.update(ages=ages, age_se=_age_se(trans, m["peaks"], m["se"], ages), trans=trans, auto=auto)
+    return m
+
+
+def _ncdf(x):
+    return 0.5 * (1 + np.vectorize(math.erf)(np.asarray(x, float) / math.sqrt(2)))
+
+
+def _minage_nll(par, z, s):
+    """Negative log-likelihood of Galbraith's 3-parameter minimum age model (IsoplotR get_minage_L),
+    in the transformed parameters (γ, logit π, log σ)."""
+    gam, prop, sig = par[0], 1 / (1 + math.exp(-par[1])), math.exp(par[2])
+    mu = gam
+    AA = prop / np.sqrt(2 * np.pi * s ** 2)
+    BB = -0.5 * ((z - gam) / s) ** 2
+    CC = (1 - prop) / np.sqrt(2 * np.pi * (sig ** 2 + s ** 2))
+    mu0 = (mu / sig ** 2 + z / s ** 2) / (1 / sig ** 2 + 1 / s ** 2)
+    s0 = 1 / np.sqrt(1 / sig ** 2 + 1 / s ** 2)
+    DD = 1 - _ncdf((gam - mu0) / s0)
+    EE = 1 - _ncdf((gam - mu) / sig)
+    FF = -0.5 * (z - mu) ** 2 / (sig ** 2 + s ** 2)
+    fu = np.clip(AA * np.exp(BB) + CC * (DD / EE) * np.exp(FF), 1e-300, 1e300)
+    return float(-np.sum(np.log(fu)))
+
+
+def _nelder_mead(fun, x0, lo, hi, iters=3000):
+    n = len(x0)
+    clip = lambda x: np.minimum(np.maximum(x, lo), hi)
+    pts = [clip(np.array(x0, float))]
+    for i in range(n):
+        x = np.array(pts[0])
+        x[i] += 0.25 * (hi[i] - lo[i]) / 10 + 0.05
+        pts.append(clip(x))
+    vals = [fun(x) for x in pts]
+    for _ in range(iters):
+        o = np.argsort(vals)
+        pts, vals = [pts[i] for i in o], [vals[i] for i in o]
+        if abs(vals[-1] - vals[0]) < 1e-10 * (1 + abs(vals[0])) and np.max(np.abs(np.array(pts) - pts[0])) < 1e-8:
+            break
+        cen = np.mean(pts[:-1], axis=0)
+        xr = clip(cen + (cen - pts[-1]))
+        fr = fun(xr)
+        if fr < vals[0]:
+            xe = clip(cen + 2 * (cen - pts[-1]))
+            fe = fun(xe)
+            pts[-1], vals[-1] = (xe, fe) if fe < fr else (xr, fr)
+        elif fr < vals[-2]:
+            pts[-1], vals[-1] = xr, fr
+        else:
+            xc = clip(cen + 0.5 * (pts[-1] - cen))
+            fc = fun(xc)
+            if fc < vals[-1]:
+                pts[-1], vals[-1] = xc, fc
+            else:
+                pts = [pts[0]] + [clip(pts[0] + 0.5 * (p_ - pts[0])) for p_ in pts[1:]]
+                vals = [vals[0]] + [fun(p_) for p_ in pts[1:]]
+    i = int(np.argmin(vals))
+    return pts[i], vals[i]
+
+
+def min_age_fit(t, st, trans="log"):
+    """Galbraith's 3-parameter minimum age model (port of IsoplotR min_age_model, np = 3) in the chosen
+    transformation; uncertainties from the numerical Hessian."""
+    f, finv, sf, _ = RAD_TRANSFORMS[trans]
+    t, st = np.asarray(t, float), np.asarray(st, float)
+    z, s = f(t), sf(t, st)
+    zs = np.sort(z)
+    if trans == "log":
+        sig0 = max(central_age(t, st)[2] / 100.0, 1e-3)
+        top = math.log(central_age(t, st)[0])
+    else:
+        sig0 = max(np.std(z, ddof=1), 1e-6)
+        top = float(np.sum(z / s ** 2) / np.sum(1 / s ** 2))
+    init = np.array([np.mean(zs[:2]), 0.0, math.log(sig0)])
+    lo = np.array([zs[0], -20.0, init[2] - 20])
+    hi = np.array([max(top, zs[0] + 1e-9), 20.0, init[2] + 2])
+    fun = lambda pr: _minage_nll(pr, z, s)
+    best, val = None, np.inf
+    for g0 in (init[0], zs[0] + 0.25 * (hi[0] - zs[0]), zs[0] + 0.6 * (hi[0] - zs[0])):
+        x, v = _nelder_mead(fun, np.array([min(max(g0, lo[0]), hi[0]), init[1], init[2]]), lo, hi)
+        if v < val:
+            best, val = x, v
+    if best[2] < -10:
+        best[1] = 10
+    h = np.array([1e-4, 1e-3, 1e-3])
+    H = np.zeros((3, 3))
+    for i in range(3):
+        for j in range(3):
+            ei, ej = np.eye(3)[i] * h[i], np.eye(3)[j] * h[j]
+            H[i, j] = (fun(best + ei + ej) - fun(best + ei - ej) - fun(best - ei + ej) + fun(best - ei - ej)) / (4 * h[i] * h[j])
+    try:
+        E = np.linalg.inv(H)
+        J = np.diag([1.0, math.exp(best[1]) / (1 + math.exp(best[1])) ** 2, math.exp(best[2])])
+        E = J @ E @ J.T
+        sg = math.sqrt(E[0, 0]) if E[0, 0] > 0 else float("nan")
+        sp = math.sqrt(E[1, 1]) if E[1, 1] > 0 else float("nan")
+    except np.linalg.LinAlgError:
+        sg = sp = float("nan")
+    gam = best[0]
+    age = float(finv(gam))
+    return dict(min=True, k=1, ages=np.array([age]), age_se=np.array([_age_se(trans, gam, sg, age)]),
+                props=np.array([1 / (1 + math.exp(-best[1]))]), se_p=np.array([sp]),
+                membership=np.zeros(len(t), int), trans=trans)
+
+
+def _rad_ticks(lo, hi, log, n=6):
+    """Age ticks for the arc: 1-2-5 style on a log arc, round numbers otherwise."""
+    if not (np.isfinite(lo) and np.isfinite(hi)) or hi <= lo:
+        return [lo]
+    if log and lo > 0:
+        for steps in ([1], [1, 5], [1, 2, 5], [1, 2, 3, 5], [1, 1.5, 2, 3, 5, 7]):
+            ticks = [s_ * 10 ** e for e in range(int(math.floor(math.log10(lo))) - 1, int(math.ceil(math.log10(hi))) + 1)
+                     for s_ in steps if lo <= s_ * 10 ** e <= hi]
+            if len(ticks) >= 4:
+                ticks = sorted(set(ticks))
+                return ticks[::max(1, int(math.ceil(len(ticks) / n)))] if len(ticks) > n else ticks
+    return [float(v) for v in matplotlib.ticker.MaxNLocator(n).tick_values(lo, hi) if lo - 1e-9 <= v <= hi + 1e-9] or [lo, hi]
+
+
+class _RadialArc(matplotlib.artist.Artist):
+    """The age arc of a radial plot, its ticks and labels, and rays from the origin (central age, peaks).
+    Laid out at draw time from the axes' size on the page, so the arc stays a true circular arc in the
+    preview, in PNG/PDF/SVG at any resolution and in multi-panel figures."""
+
+    def __init__(self, ax, f, z0, ages, ticks, xr, unit, rays, fontsize, lw=0.9):
+        super().__init__()
+        self.ax, self.f, self.z0, self.ages, self.ticks = ax, f, z0, ages, ticks
+        self.xr, self.unit, self.rays, self.lw = xr, unit, rays, lw
+        self.fp = matplotlib.font_manager.FontProperties(size=fontsize)
+        self.set_in_layout(False)
+        self.set_zorder(4)
+        self.set_clip_on(False)
+
+    def onarc_fn(self):
+        ax = self.ax
+        bb = ax.get_window_extent()
+        x0, x1 = ax.get_xlim()
+        y0, y1 = ax.get_ylim()
+        sx, sy = bb.width / (x1 - x0), bb.height / (y1 - y0)
+        rho = self.xr * sx
+        for t in self.ages:                 # pull the arc in if its ends would leave the plot
+            m = float(self.f(t)) - self.z0
+            if abs(m) > 1e-12:
+                ylim = y1 if m > 0 else -y0
+                rho = min(rho, 0.96 * ylim * math.hypot(sx, sy * m) / abs(m))
+
+        def onarc(t):
+            m = float(self.f(t)) - self.z0
+            k = rho / math.hypot(sx, sy * m)
+            return k, k * m
+        return onarc
+
+    def draw(self, renderer):
+        if not self.get_visible():
+            return
+        onarc = self.onarc_fn()
+        T = self.ax.transData
+        lo, hi = min(self.ages), max(self.ages)
+        zs = np.linspace(float(self.f(lo)), float(self.f(hi)), 160)
+        arts = []
+        xy = np.array([onarc(float(a)) for a in self._finv(zs)])
+        arts.append(Line2D(xy[:, 0], xy[:, 1], color="k", lw=self.lw, transform=T, clip_on=False))
+        for i, t in enumerate(self.ticks):
+            x, y = onarc(t)
+            arts.append(Line2D([x, x * 1.025], [y, y * 1.025], color="k", lw=self.lw, transform=T, clip_on=False))
+            lab = f"{t:g}" + (f" {self.unit}" if self.unit and i == len(self.ticks) - 1 else "")
+            arts.append(matplotlib.text.Text(x * 1.035, y * 1.035, lab, ha="left", va="center",
+                                             fontproperties=self.fp, transform=T, clip_on=False))
+        for t, col, lw, ls in self.rays:
+            x, y = onarc(t)
+            arts.append(Line2D([0, x], [0, y], color=col, lw=lw, ls=ls, transform=T, clip_on=False, zorder=4))
+        for a in arts:
+            a.set_figure(self.figure)
+            a.draw(renderer)
+        self.stale = False
+
+    def set_finv(self, finv):
+        self._finv = finv
+        return self
+
+
+RAD_DEFAULT_PEAKS = ["#D55E00", "#0072B2", "#009E73", "#CC79A7"]
+
+
+def _radial(ax, fig, df, c, series, colors, msgs, points, extra):
+    """Galbraith radial plot of the first series (ages) with its Y error (uncertainties)."""
+    s = series[0]
+    if len(series) > 1:
+        msgs.append("A radial plot shows one sample: only the first series is drawn")
+    if not _ok(s.get("yerr")) or s.get("yerr") not in df.columns:
+        raise ValueError("A radial plot needs the age uncertainties: set the series' Y error column "
+                         "(under Error bars & fit).")
+    trans = c.get("radtrans") or "log"
+    f, finv, sf, tname = RAD_TRANSFORMS.get(trans, RAD_TRANSFORMS["log"])
+    unit = c.get("radunit", "Ma")
+    unit = "" if unit is None else str(unit)
+    dec = int(_num(c.get("raddec")) if _num(c.get("raddec")) is not None else 1)
+    excluded = set(int(r) for r in c.get("excluded", []))
+
+    t_all = pd.to_numeric(df[s["y"]], errors="coerce")
+    e_all = pd.to_numeric(df[s["yerr"]], errors="coerce")
+    errmode = c.get("raderr") or "1s"            # 1s / 2s absolute, 1p / 2p percent
+    if errmode.endswith("p"):
+        e_all = e_all / 100 * t_all
+    if errmode.startswith("2"):
+        e_all = e_all / 2
+    valid = t_all.notna() & e_all.notna() & (t_all > 0) & (e_all > 0)
+    nbad = int((t_all.notna() & ~valid).sum())
+    if nbad:
+        msgs.append(f"{nbad} row(s) left out: a radial plot needs ages and uncertainties above zero")
+    incl = valid & ~df.index.isin(excluded)
+    excl = valid & df.index.isin(excluded)
+    if incl.sum() < 2:
+        raise ValueError("A radial plot needs at least two ages with uncertainties.")
+    t, st = t_all[incl], e_all[incl]
+
+    ca, ca_se, disp, chi2, p = central_age(t.values, st.values)
+    if trans == "log":
+        z0 = math.log(ca)
+    else:                                         # Galbraith (1990) / RadialPlotter: weighted mean
+        zz, ss = f(t.values), sf(t.values, st.values)
+        z0 = float(np.sum(zz / ss ** 2) / np.sum(1 / ss ** 2))
+    zc = _num(c.get("radz0"))
+    if zc is not None and zc > 0:
+        z0 = float(f(zc))
+    zref_age = float(finv(z0))
+
+    def coords(tt, ee):
+        x = 1 / sf(tt, ee)
+        return x, (f(tt) - z0) * x
+    xs, ys = coords(t_all[valid], e_all[valid])
+
+    # ---- mixture model
+    fit, nmix = None, str(c.get("radmix") or "0")
+    if nmix not in ("0", "") and len(t) >= 4:
+        try:
+            if nmix == "min":
+                fit = min_age_fit(t.values, st.values, trans)
+            else:
+                fit = mixture_fit(t.values, st.values, "auto" if nmix == "auto" else int(nmix), trans,
+                                  int(_num(c.get("radkmax")) or 4))
+        except Exception as ex:                # noqa: BLE001
+            msgs.append(f"Mixture model did not converge ({ex})")
+    elif nmix not in ("0", ""):
+        msgs.append("A mixture model needs at least four ages")
+    pk_pal = c.get("radpeakpal") or ""
+    pk_cols = _colors(pk_pal, max(fit["k"], 1)) if (fit is not None and pk_pal) else RAD_DEFAULT_PEAKS
+
+    # ---- points
+    ms = _num(s.get("size")) or c.get("markersize", 4)
+    alpha = _num(s.get("alpha")) or _num(c.get("alpha")) or 1.0
+    open_m = c.get("markerfill", "filled") == "open"
+    mk = s.get("marker") if s.get("marker") not in (None, "", "auto") else "o"
+    edge = {"none": "none"}.get(c.get("edgecolor"), c.get("edgecolor") or "black")
+    ed = s.get("edge") or ""
+    if ed:
+        edge = {"custom": s.get("edgecustom") or "#000000", "series": colors[0], "none": "none"}.get(ed, ed)
+    ew = _num(s.get("edgew")) or 0.6
+    mapping = Mapping(df, c)
+    idx = t.index
+    by_peak = fit is not None and not fit.get("min") and c.get("radpeakcolor", True) and fit["k"] > 1
+    if by_peak:
+        fc = [pk_cols[m % len(pk_cols)] for m in fit["membership"]]
+        if mapping.hue:
+            msgs.append("Points are coloured by mixture component; untick “Colour points by peak” to colour by "
+                        + mapping.hue["col"])
+    elif mapping.hue:
+        fc = mapping.colors_for(idx, colors[0])
+    else:
+        fc = [colors[0]] * len(idx)
+    sizes = mapping.sizes_for(idx, ms) if mapping.size else np.full(len(idx), float(ms))
+    xi, yi = xs[idx], ys[idx]
+    if mapping.style:
+        groups = [(mapping.style["markers"][k_], (mapping.style["values"].loc[idx] == k_).values)
+                  for k_ in mapping.style["cats"]]
+    else:
+        groups = [(mk, np.ones(len(idx), bool))]
+    fc_arr = np.array([matplotlib.colors.to_rgba(v) for v in fc])
+    for marker, sel in groups:
+        if not sel.any():
+            continue
+        face = "none" if open_m else fc_arr[sel]
+        edc = fc_arr[sel] if open_m else edge
+        ax.scatter(xi.values[sel], yi.values[sel], s=sizes[sel] ** 2, marker=marker, facecolors=face,
+                   edgecolors=edc, linewidths=ew if not open_m else max(ew, 0.9), alpha=alpha, zorder=3)
+    if excl.any() and c.get("showexcluded", True):
+        xe, ye = xs[df.index[excl]], ys[df.index[excl]]
+        ax.scatter(xe, ye, marker="x", color="0.6", s=ms ** 2, linewidths=0.8, zorder=2)
+    ages_valid, errs_valid = t_all[valid], e_all[valid]
+    points.append({"label": s.get("label") or s["y"], "color": colors[0],
+                   "pts": [[int(r), float(xs[r]), float(ys[r]), bool(r in excluded)] for r in df.index[valid]],
+                   "tips": [f"age = {ages_valid[r]:.{dec}f} ± {errs_valid[r]:.{dec}f} {unit} (1σ)".rstrip()
+                            for r in df.index[valid]]})
+
+    # ---- frame: ±2 band, zero line, limits
+    xmax = float(np.nanmax(xs)) * 1.05
+    if c.get("radband", True):
+        ax.axhspan(-2, 2, color=c.get("radbandcolor") or "#9db4d9", alpha=0.25, zorder=0, lw=0)
+    ax.axhline(0, color="0.3", lw=0.7, ls="--", zorder=1)
+    ymax = max(2.5, float(np.nanmax(np.abs(ys)))) * 1.15
+    tmin, tmax = float(ages_valid.min()), float(ages_valid.max())
+    if fit is not None:
+        tmin, tmax = min(tmin, float(np.nanmin(fit["ages"]))), max(tmax, float(np.nanmax(fit["ages"])))
+    a0, a1 = _num(c.get("radarcmin")), _num(c.get("radarcmax"))
+    tmin = a0 if a0 is not None and a0 > 0 else tmin
+    tmax = a1 if a1 is not None and a1 > tmin else tmax
+    ax.set_xlim(0, xmax * 1.3)
+    ylo = min(-2.5, float(np.nanmin(ys)) * 1.15)              # data extent, at least the ±2 band
+    yhi = max(2.5, float(np.nanmax(ys)) * 1.15)
+    ax.set_ylim(ylo, yhi)
+    slopes = [float(f(tt)) - z0 for tt in (tmin, tmax)]
+    fs_px = c.get("fontsize", 9)
+
+    # The Y range that leaves room for the arc depends on the panel's final shape on the page, which
+    # is only known once the layout has run, so it is set at draw time (Axes.draw calls apply_aspect
+    # first, after the figure layout and before ticks are drawn). The arc's display radius is fixed by
+    # the X range; its ends must fit above and below, which in turn changes the Y scale: iterate.
+    orig_apply = ax.apply_aspect
+
+    def apply_aspect(position=None):
+        orig_apply(position)
+        bb = ax.get_window_extent()
+        x0, x1 = ax.get_xlim()
+        sx = bb.width / (x1 - x0)
+        rho = xmax * 1.06 * sx
+        lo, hi = ylo, yhi
+        for _ in range(30):
+            sy = bb.height / (hi - lo)
+            nlo, nhi = ylo, yhi
+            for m in slopes:
+                yend = rho * m / math.hypot(sx, sy * m) * 1.10
+                nlo, nhi = min(nlo, yend), max(nhi, yend)
+            if abs(nlo - lo) + abs(nhi - hi) < 1e-6 * (hi - lo):
+                break
+            lo, hi = nlo, nhi
+        if ax.get_ylim() != (lo, hi):
+            ax.set_ylim(lo, hi)
+        # tick labels −2, 0, 2 would run together on a tall range: drop the 0 label
+        crowded = 2 * bb.height / (hi - lo) < fs_px * 0.85 * fig.dpi / 72     # digit height ≈ 0.7 em
+        ax.set_yticks([-2, 0, 2], ["−2", "" if crowded else "0", "2"])
+    ax.apply_aspect = apply_aspect
+
+    # ---- arc and rays
+    ticks = _rad_ticks(tmin, tmax, trans == "log", int(_num(c.get("radnticks")) or 6))
+    rays = []
+    if c.get("radcentre", True):
+        rays.append((zref_age, "0.2", 0.8, ":"))
+    lab_fmt = lambda v, e_: f"{v:.{dec}f} ± {e_:.{dec}f}" + (f" {unit}" if unit else "")
+    if fit is not None and fit.get("min"):
+        rays.append((fit["ages"][0], pk_cols[0], 1.8, "-"))
+        title = f"Minimum age model ({tname})"
+        keys = [(Line2D([], [], color=pk_cols[0], lw=1.8),
+                 f"Minimum age: {lab_fmt(fit['ages'][0], fit['age_se'][0])} (p = {fit['props'][0]:.2f})")]
+    elif fit is not None:
+        keys = []
+        for i, (ta, ts, pr) in enumerate(zip(fit["ages"], fit["age_se"], fit["props"])):
+            col = pk_cols[i % len(pk_cols)]
+            rays.append((ta, col, 1.6, "-"))
+            keys.append((Line2D([], [], color=col, lw=1.6, marker="o" if by_peak else None,
+                                markerfacecolor=col, markeredgecolor=edge, markersize=ms),
+                         f"Peak {i + 1}: {lab_fmt(ta, ts)} ({100 * pr:.0f}%)"))
+        title = f"{fit['k']}-component mixture ({tname})" + (" – BIC" if fit.get("auto") else "")
+    if fit is not None:
+        extra[:0] = [(Rectangle((0, 0), 0, 0, fill=False, edgecolor="none", visible=False), title)] + keys
+        msgs.append(title + ": " + "; ".join(
+            f"{a:.{dec}f} ± {e_:.{dec}f}" + (f" ({100 * pr_:.0f}%)" if not fit.get("min") else "")
+            for a, e_, pr_ in zip(fit["ages"], fit["age_se"], fit["props"])))
+    arc = _RadialArc(ax, f, z0, (tmin, tmax), ticks, xmax * 1.06, unit, rays,
+                     max(c.get("fontsize", 9) - 1, 5)).set_finv(finv)
+    ax.add_artist(arc)
+
+    # ---- mapped colour / size / shape keys
+    if mapping.hue and mapping.hue["continuous"] and not by_peak:
+        mapping.colorbar(fig, ax)
+    extra.extend(h for h in mapping.legend_handles(ms, open_m)
+                 if not (by_peak and mapping.hue and not mapping.hue["continuous"]
+                         and h[1] in [mapping.hue["col"], *mapping.hue["cats"]]))
+
+    # ---- axes
+    ax.set_yticks([-2, 0, 2])
+    ax.set_ylabel(c.get("ylabel") or "Standardised estimate")
+    ax.set_xlabel(c.get("xlabel") or {"log": "Precision (t/σ)", "sqrt": "Precision (2√t/σ)",
+                                       "linear": f"Precision (1/σ{', ' + unit + '⁻¹' if unit else ''})"}[trans])
+    ax.spines["right"].set_visible(False)
+    ax.tick_params(which="both", right=False)
+    if trans == "log" and c.get("radtop", True):
+        ax.spines["top"].set_visible(True)
+        ax.tick_params(which="both", top=False)
+        sec = ax.secondary_xaxis("top", functions=(lambda v: 100 / np.maximum(v, 1e-9),
+                                                   lambda v: 100 / np.maximum(v, 1e-9)))
+        rel, last_x = [], -1e9
+        for r in (100, 50, 30, 20, 15, 10, 7, 5, 3, 2, 1):          # keep labels apart on the axis
+            xv = 100 / r
+            if xv <= xmax * 1.25 and xv - last_x >= 0.075 * xmax * 1.3:
+                rel.append(r)
+                last_x = xv
+        sec.set_xticks(rel)
+        sec.set_xlabel("Relative error (%)")
+    else:
+        ax.spines["top"].set_visible(False)
+        ax.tick_params(which="both", top=False)
+    if c.get("minor", True):
+        ax.xaxis.set_minor_locator(AutoMinorLocator())
+    boxpos = c.get("radbox", "ul")
+    boxpos = "ul" if boxpos is True else ("off" if boxpos is False else boxpos)
+    if boxpos != "off":
+        u = f" {unit}" if unit else ""
+        txt = (f"Central age = {ca:.{dec}f} ± {ca_se:.{dec}f}{u} (1σ)\n"
+               f"Dispersion = {disp:.1f}%   n = {len(t)}\n"
+               f"χ² = {chi2:.1f},  p(χ²) = {p:.1f}%")
+        if trans != "log" or zc:
+            txt += f"\nCentre line = {zref_age:.{dec}f}{u}" + ("" if zc else f" (weighted mean, {tname})")
+        bx, by = {"ul": (0.02, 0.98), "ur": (0.98, 0.98), "ll": (0.02, 0.02), "lr": (0.98, 0.02)}.get(boxpos, (0.02, 0.98))
+        ax.text(bx, by, txt, transform=ax.transAxes, ha="left" if bx < 0.5 else "right",
+                va="top" if by > 0.5 else "bottom", fontsize=c.get("fontsize", 9) - 1,
+                bbox=dict(facecolor="white", edgecolor="0.8", alpha=0.85, boxstyle="round,pad=0.35"), zorder=6)
+    msgs.append(f"Central age {ca:.{dec}f} ± {ca_se:.{dec}f} (1σ), dispersion {disp:.1f}%, "
+                f"χ² = {chi2:.1f}, p = {p:.1f}%, n = {len(t)}"
+                + (f"  [{int(excl.sum())} excluded]" if excl.any() else ""))
+    return dict(central=ca, central_se=ca_se, disp=disp, chi2=chi2, p=p, n=len(t), fit=fit)
+
+
 def _legkey(label):
     """A legend entry's identity, ignoring the numbers in it (so a hidden "mean = 1.42" stays
     hidden when the value changes)."""
@@ -1804,6 +2401,22 @@ def draw_panel(fig, ax, c, df, groups):
     colors = [s.get("color") or pal[i] for i, s in enumerate(series)]
     xcol = c.get("x") if c.get("x") in df.columns else None
 
+    if kind == "radial":
+        _radial(ax, fig, df, c, series, colors, msgs, points, extra)
+        if c.get("title"):
+            ax.set_title(c["title"])
+        cl = c
+        only_peaks = all(isinstance(e[0], Line2D) or (isinstance(e[0], Rectangle) and i == 0)
+                         for i, e in enumerate(extra))
+        if c.get("legend", "best") == "best" and extra and only_peaks:
+            cl = {**c, "legend": "upper left" if c.get("radbox") == "ll" else "lower left"}   # free corner
+        _legend(fig, ax, cl, series, extra)
+        if c.get("panel") and not c.get("_multi"):
+            ax.text(-0.02, 1.02, c["panel"], transform=ax.transAxes, ha="right", va="bottom",
+                    fontweight="bold", fontsize=c.get("fontsize", 9) + 2)
+        _text_style(ax, c)
+        _hide_axes(ax, c)
+        return msgs, points
     if kind == "bar":
         _bar(ax, df, c, series, colors, xcol)
     elif kind == "hist":
