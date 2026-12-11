@@ -2065,6 +2065,16 @@ def _radial(ax, fig, df, c, series, colors, msgs, points, extra):
 
     # ---- frame: ±2 band, zero line, limits
     xmax = float(np.nanmax(xs)) * 1.05
+    # Axes → X range sets the precision axis. It always starts at 0 (the origin of the rays); the
+    # max is the right edge of the plot, and the arc sits at about 80% of it.
+    ux = _num(c.get("xmax"))
+    if ux is not None and ux > 0:
+        xmax = ux / 1.3
+        beyond = int((xs > xmax * 1.06).sum())
+        if beyond:
+            msgs.append(f"{beyond} point(s) lie beyond the arc at this X range")
+    if _num(c.get("xmin")):
+        msgs.append("A radial plot's precision axis always starts at 0; X range min is ignored")
     if c.get("radband", True):
         ax.axhspan(-2, 2, color=c.get("radbandcolor") or "#9db4d9", alpha=0.25, zorder=0, lw=0)
     ax.axhline(0, color="0.3", lw=0.7, ls="--", zorder=1)
@@ -2159,17 +2169,25 @@ def _radial(ax, fig, df, c, series, colors, msgs, points, extra):
         ax.tick_params(which="both", top=False)
         sec = ax.secondary_xaxis("top", functions=(lambda v: 100 / np.maximum(v, 1e-9),
                                                    lambda v: 100 / np.maximum(v, 1e-9)))
-        rel, last_x = [], -1e9
-        for r in (100, 50, 30, 20, 15, 10, 7, 5, 3, 2, 1):          # keep labels apart on the axis
-            xv = 100 / r
-            if xv <= xmax * 1.25 and xv - last_x >= 0.075 * xmax * 1.3:
-                rel.append(r)
-                last_x = xv
-        sec.set_xticks(rel)
+        user_rel = [r for r in _nums(c.get("radrelticks")) if r > 0]
+        if user_rel:
+            rel = [r for r in user_rel if 100 / r <= xmax * 1.3]
+        else:
+            rel, last_x = [], -1e9
+            for r in (100, 50, 30, 20, 15, 10, 7, 5, 3, 2, 1, 0.5):    # keep labels apart on the axis
+                xv = 100 / r
+                if xv <= xmax * 1.25 and xv - last_x >= 0.075 * xmax * 1.3:
+                    rel.append(r)
+                    last_x = xv
+        sec.set_xticks(rel, [f"{r:g}" for r in rel])
+        sec.tick_params(which="minor", top=False)
         sec.set_xlabel("Relative error (%)")
     else:
         ax.spines["top"].set_visible(False)
         ax.tick_params(which="both", top=False)
+    step = _num(c.get("radxstep"))
+    if step and step > 0 and xmax * 1.3 / step <= 60:
+        ax.xaxis.set_major_locator(matplotlib.ticker.MultipleLocator(step))
     if c.get("minor", True):
         ax.xaxis.set_minor_locator(AutoMinorLocator())
     boxpos = c.get("radbox", "ul")

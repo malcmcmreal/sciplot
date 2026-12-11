@@ -1,7 +1,7 @@
 // SciPlot front end. All plotting happens in plotter.py (matplotlib via Pyodide);
 // this file handles the controls, file loading and the interactive overlay.
 
-const PY_VERSION = 38;          // bump with ?v= in index.html when plotter.py changes
+const PY_VERSION = 39;          // bump with ?v= in index.html when plotter.py changes
 const PREVIEW_DPI = 200;
 const LS_KEY = 'sciplot-settings';
 
@@ -770,6 +770,9 @@ function updateVisibility() {
   $('radpeakcolorRow').hidden = ['0', 'min'].includes($('radmix').value);
   $('radkmaxRow').hidden = $('radmix').value !== 'auto';
   $('radtopRow').hidden = $('radtrans').value !== 'log';
+  $('radrelRow').hidden = $('radtrans').value !== 'log' || !$('radtop').checked;
+  $('radAxesHint').hidden = !radial;
+  $('xmin').disabled = radial; $('xmin').placeholder = radial ? '0' : 'min';
   {   // a radial plot has no statistics lines, fits or vectors; its series are ages ± errors
     const st = document.querySelector('#plotTabs button[data-tt="stats"]');
     st.hidden = radial;

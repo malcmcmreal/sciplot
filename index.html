@@ -216,6 +216,8 @@
           <div class="row" id="radkmaxRow"><label for="radkmax">BIC: up to</label><input type="number" id="radkmax" data-cfg value="4" min="2" max="6" title="Largest number of peaks the automatic (BIC) fit may choose"></div>
           <div class="row"><label for="radpeakpal">Peak colours</label>
             <select id="radpeakpal" data-cfg><option value="">Orange, blue, green, pink</option><option value="okabe-ito">Okabe–Ito</option><option value="colorblind">Colour-blind (seaborn)</option><option value="Set1">Set1</option><option value="dark">Dark</option><option value="tab10">Tab10</option></select></div>
+          <div class="row"><label for="radxstep">Precision tick step</label><input type="text" id="radxstep" data-cfg placeholder="auto" title="Spacing of the ticks on the lower (precision) axis"></div>
+          <div class="row" id="radrelRow"><label for="radrelticks">Relative error ticks (%)</label><input type="text" id="radrelticks" data-cfg placeholder="auto, e.g. 50, 20, 10, 5" title="Which relative errors to mark on the top axis"></div>
           <div class="row"><label for="raddec">Decimals</label><input type="number" id="raddec" data-cfg value="1" min="0" max="4"></div>
           <label class="check"><input type="checkbox" id="radband" data-cfg checked> ±2 band</label>
           <label class="check"><input type="checkbox" id="radcentre" data-cfg checked> Line to the central age</label>
@@ -429,6 +431,7 @@
         <summary>Axes <span class="badge" id="b-axes"></span></summary>
         <div class="row"><label>X range</label><div class="pair"><input type="text" id="xmin" data-cfg placeholder="min"><input type="text" id="xmax" data-cfg placeholder="max"></div></div>
         <div class="row"><label>Y range</label><div class="pair"><input type="text" id="ymin" data-cfg placeholder="min"><input type="text" id="ymax" data-cfg placeholder="max"></div></div>
+        <p class="hint" id="radAxesHint" hidden>Radial plot: X max sets the precision axis (it starts at 0); the arc moves with it and the relative-error axis on top follows. Tick spacing for both axes is under Plot → More radial options. The Y range is set to fit the arc.</p>
         <div class="checks4">
                   <label class="check"><input type="checkbox" id="xlog" data-cfg> Log X</label>
                   <label class="check"><input type="checkbox" id="ylog" data-cfg> Log Y</label>
@@ -912,6 +915,6 @@
       Source and issues: <a href="https://github.com/malcmcmreal/sciplot">github.com/malcmcmreal/sciplot</a>.</p>
   </footer>
 
-  <script type="module" src="app.js?v=54"></script>
+  <script type="module" src="app.js?v=55"></script>
 </body>
 </html>
