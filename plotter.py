@@ -1908,7 +1908,7 @@ class _RadialArc(matplotlib.artist.Artist):
         x0, x1 = ax.get_xlim()
         y0, y1 = ax.get_ylim()
         sx, sy = bb.width / (x1 - x0), bb.height / (y1 - y0)
-        rho = self.xr * sx
+        rho = x1 / 1.3 * 1.06 * sx
         for t in self.ages:                 # pull the arc in if its ends would leave the plot
             m = float(self.f(t)) - self.z0
             if abs(m) > 1e-12:
@@ -1931,12 +1931,22 @@ class _RadialArc(matplotlib.artist.Artist):
         arts = []
         xy = np.array([onarc(float(a)) for a in self._finv(zs)])
         arts.append(Line2D(xy[:, 0], xy[:, 1], color="k", lw=self.lw, transform=T, clip_on=False))
-        for i, t in enumerate(self.ticks):
+        # label every tick that has room: labels closer than ~1.15 line heights on the page are skipped
+        min_gap = self.fp.get_size_in_points() * renderer.points_to_pixels(1.15)
+        keep, last = [], None
+        for t in self.ticks:
+            x, y = onarc(t)
+            px = T.transform((x, y))
+            if last is None or math.hypot(*(px - last)) >= min_gap:
+                keep.append(t)
+                last = px
+        for t in self.ticks:
             x, y = onarc(t)
             arts.append(Line2D([x, x * 1.025], [y, y * 1.025], color="k", lw=self.lw, transform=T, clip_on=False))
-            lab = f"{t:g}" + (f" {self.unit}" if self.unit and i == len(self.ticks) - 1 else "")
-            arts.append(matplotlib.text.Text(x * 1.035, y * 1.035, lab, ha="left", va="center",
-                                             fontproperties=self.fp, transform=T, clip_on=False))
+            if t in keep:
+                lab = f"{t:g}" + (f" {self.unit}" if self.unit and t == keep[-1] else "")
+                arts.append(matplotlib.text.Text(x * 1.035, y * 1.035, lab, ha="left", va="center",
+                                                 fontproperties=self.fp, transform=T, clip_on=False))
         for t, col, lw, ls in self.rays:
             x, y = onarc(t)
             arts.append(Line2D([0, x], [0, y], color=col, lw=lw, ls=ls, transform=T, clip_on=False, zorder=4))
@@ -2098,12 +2108,12 @@ def _radial(ax, fig, df, c, series, colors, msgs, points, extra):
     # the X range; its ends must fit above and below, which in turn changes the Y scale: iterate.
     orig_apply = ax.apply_aspect
 
-    def apply_aspect(position=None):
-        orig_apply(position)
+    def need_range():
+        """Y range this panel needs for its data and arc, given its final size on the page."""
         bb = ax.get_window_extent()
         x0, x1 = ax.get_xlim()
         sx = bb.width / (x1 - x0)
-        rho = xmax * 1.06 * sx
+        rho = x1 / 1.3 * 1.06 * sx
         lo, hi = ylo, yhi
         for _ in range(30):
             sy = bb.height / (hi - lo)
@@ -2114,11 +2124,22 @@ def _radial(ax, fig, df, c, series, colors, msgs, points, extra):
             if abs(nlo - lo) + abs(nhi - hi) < 1e-6 * (hi - lo):
                 break
             lo, hi = nlo, nhi
+        return lo, hi
+
+    def apply_aspect(position=None):
+        orig_apply(position)
+        group = getattr(ax, "_sp_rad_group", None) or [ax]     # panels sharing a Y range
+        rng = [g._sp_rad_need() for g in group]
+        lo, hi = min(r[0] for r in rng), max(r[1] for r in rng)
         if ax.get_ylim() != (lo, hi):
             ax.set_ylim(lo, hi)
+        bb = ax.get_window_extent()
         # tick labels −2, 0, 2 would run together on a tall range: drop the 0 label
         crowded = 2 * bb.height / (hi - lo) < fs_px * 0.85 * fig.dpi / 72     # digit height ≈ 0.7 em
         ax.set_yticks([-2, 0, 2], ["−2", "" if crowded else "0", "2"])
+        if getattr(ax, "_sp_rad_rel", None):
+            ax._sp_rad_rel()
+    ax._sp_rad_need = need_range
     ax.apply_aspect = apply_aspect
 
     # ---- arc and rays
@@ -2170,16 +2191,21 @@ def _radial(ax, fig, df, c, series, colors, msgs, points, extra):
         sec = ax.secondary_xaxis("top", functions=(lambda v: 100 / np.maximum(v, 1e-9),
                                                    lambda v: 100 / np.maximum(v, 1e-9)))
         user_rel = [r for r in _nums(c.get("radrelticks")) if r > 0]
-        if user_rel:
-            rel = [r for r in user_rel if 100 / r <= xmax * 1.3]
-        else:
-            rel, last_x = [], -1e9
-            for r in (100, 50, 30, 20, 15, 10, 7, 5, 3, 2, 1, 0.5):    # keep labels apart on the axis
-                xv = 100 / r
-                if xv <= xmax * 1.25 and xv - last_x >= 0.075 * xmax * 1.3:
-                    rel.append(r)
-                    last_x = xv
-        sec.set_xticks(rel, [f"{r:g}" for r in rel])
+
+        def rel_ticks():                       # from the final X range (it may be shared)
+            xr = ax.get_xlim()[1]
+            if user_rel:
+                rel = [r for r in user_rel if 100 / r <= xr]
+            else:
+                rel, last_x = [], -1e9
+                for r in (100, 50, 30, 20, 15, 10, 7, 5, 3, 2, 1, 0.5):    # keep labels apart
+                    xv = 100 / r
+                    if xv <= xr * 0.96 and xv - last_x >= 0.12 * xr:
+                        rel.append(r)
+                        last_x = xv
+            sec.set_xticks(rel, [f"{r:g}" for r in rel])
+        rel_ticks()
+        ax._sp_rad_rel = rel_ticks
         sec.tick_params(which="minor", top=False)
         sec.set_xlabel("Relative error (%)")
     else:
@@ -2634,7 +2660,9 @@ def _share_limits(cells, which, group):
             continue
         key = "all" if group == "all" else (col if group == "col" else r)
         # only panels showing the same variable on that axis are linked
-        if which == "x":
+        if pc.get("kind") == "radial":          # precision / standardised estimate, whatever the ages
+            var = "(radial)"
+        elif which == "x":
             var = (pc.get("series") or [{}])[0].get("y") if pc.get("kind") in ("hist", "kde") else pc.get("x")
         else:
             var = "count" if pc.get("kind") == "hist" else ("density" if pc.get("kind") == "kde"
@@ -2644,6 +2672,10 @@ def _share_limits(cells, which, group):
         if len(axs) < 2:
             continue
         get = (lambda a: a.get_xlim()) if which == "x" else (lambda a: a.get_ylim())
+        if which == "y" and all(hasattr(a, "_sp_rad_need") for a in axs):
+            for a in axs:                       # radial Y ranges are agreed at draw time, after layout
+                a._sp_rad_group = axs
+            continue
         lims = [get(a) for a in axs]
         flipped = [l[0] > l[1] for l in lims]
         lo = min(min(l) for l in lims)
