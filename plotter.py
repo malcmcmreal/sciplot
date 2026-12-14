@@ -20,6 +20,7 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import matplotlib.artist
+import matplotlib.transforms
 import matplotlib.text
 import matplotlib.font_manager
 from matplotlib.lines import Line2D
@@ -1392,6 +1393,20 @@ def _xy(ax, fig, df, c, series, colors, xcol, msgs, points, extra, groups_out=No
         elif fit and not x_numeric:
             msgs.append(f"{lbl}: fit skipped (X column is not numeric)")
 
+        # data for the marginal KDE (drawn once the axis ranges are final)
+        if c.get("kdem", "none") != "none" and not polar and len(y):
+            store = ax.__dict__.setdefault("_sp_kde", [])
+            xv_k = x.values.astype(float) if x_numeric else None
+            if c.get("kdemsplit") == "hue" and main and mapped and mapping.hue and not mapping.hue["continuous"]:
+                hv = mapping.hue["values"].loc[y.index]
+                for k_ in mapping.hue["cats"]:
+                    sel = (hv == k_).values
+                    if sel.sum() >= 2:
+                        store.append((xv_k[sel] if xv_k is not None else None, y.values[sel].astype(float),
+                                      mapping.hue["colors"][k_]))
+            else:
+                store.append((xv_k, y.values.astype(float), col))
+
         # mean / median / weighted-mean reference lines
         if any(c.get(k) for k in ("refmean", "refmedian", "refwmean")) and len(y) and c.get("refaxis", "y") != "none":
             prefix = f"{lbl}: " if len(series) > 1 else ""
@@ -1416,6 +1431,102 @@ def _xy(ax, fig, df, c, series, colors, xcol, msgs, points, extra, groups_out=No
         extra.extend(mapping.legend_handles(ms, open_m))
     elif c.get("vector") and mapping is not None and mapping.hue:
         mapping.colorbar(fig, ax)
+
+
+# ----------------------------------------------------------------- marginal KDE
+def _kde_1d(v, lo, hi, log, bw_adjust, n=300):
+    """Gaussian KDE (Scott/Silverman bandwidth × adjustment) of v on [lo, hi]; on a log axis the
+    density is estimated in log10 space so the curve has the shape seen on that axis."""
+    v = np.asarray(v, float)
+    v = v[np.isfinite(v) & ((v > 0) if log else True)]
+    if len(v) < 2:
+        return None, None
+    t = np.log10(v) if log else v
+    sd = np.std(t, ddof=1)
+    if not np.isfinite(sd) or sd == 0:
+        return None, None
+    iqr = np.subtract(*np.percentile(t, [75, 25]))
+    bw = 0.9 * min(sd, iqr / 1.34 if iqr > 0 else sd) * len(t) ** (-1 / 5) * bw_adjust
+    a, b = (np.log10(lo), np.log10(hi)) if log else (lo, hi)
+    g = np.linspace(min(a, b), max(a, b), n)
+    dens = np.exp(-0.5 * ((g[:, None] - t[None, :]) / bw) ** 2).sum(axis=1) / (len(t) * bw * np.sqrt(2 * np.pi))
+    return (10 ** g if log else g), dens
+
+
+def _marginal_kde(fig, ax, c):
+    """KDE of the plotted X and/or Y values, inside the plot along the axis or in panels beside it."""
+    data = getattr(ax, "_sp_kde", None)
+    which = c.get("kdem", "none")
+    if not data or which == "none":
+        return
+    bwa = _num(c.get("kdembw")) or 1.0
+    h = min(max((_num(c.get("kdemh")) or 20) / 100, 0.03), 0.6)
+    fill = c.get("kdemfill", True)
+    lw = _num(c.get("kdemlw")) or 1.0
+    alpha = _num(c.get("kdemalpha"))
+    alpha = 0.25 if alpha is None else alpha
+    outside = c.get("kdempos") == "outside"
+    fixed = c.get("kdemcolor") or ""
+    xl, yl = ax.get_xlim(), ax.get_ylim()
+    xlog, ylog = ax.get_xscale() == "log", ax.get_yscale() == "log"
+    blend = matplotlib.transforms.blended_transform_factory
+    for axis in (["x", "y"] if which == "both" else [which]):
+        lo, hi = (xl if axis == "x" else yl)
+        log = xlog if axis == "x" else ylog
+        curves = []
+        for xv, yv, col in data:
+            v = xv if axis == "x" else yv
+            if v is None:
+                continue
+            g, d = _kde_1d(v, min(lo, hi), max(lo, hi), log, bwa)
+            if g is not None:
+                curves.append((g, d, fixed or col))
+        if not curves:
+            continue
+        top = max(float(d.max()) for _, d, _ in curves) or 1.0       # one scale: curves compare
+        if outside:
+            if axis == "x":
+                m = ax.inset_axes([0, 1.02, 1, h], sharex=ax)
+            else:
+                m = ax.inset_axes([1.02, 0, h, 1], sharey=ax)
+            m.set_axis_off()
+            m.set_zorder(ax.get_zorder())
+            for g, d, col in curves:
+                dn = d / top
+                if axis == "x":
+                    if fill:
+                        m.fill_between(g, 0, dn, color=col, alpha=alpha, linewidth=0)
+                    m.plot(g, dn, color=col, lw=lw)
+                    m.set_ylim(0, 1.05)
+                else:
+                    if fill:
+                        m.fill_betweenx(g, 0, dn, color=col, alpha=alpha, linewidth=0)
+                    m.plot(dn, g, color=col, lw=lw)
+                    m.set_xlim(0, 1.05)
+            # a hairline base so the marginal reads as attached to the axis
+            if axis == "x":
+                m.axhline(0, color="0.3", lw=0.6)
+            else:
+                m.axvline(0, color="0.3", lw=0.6)
+        else:
+            for g, d, col in curves:
+                dn = d / top * h
+                if axis == "x":
+                    T = blend(ax.transData, ax.transAxes)
+                    base = 0.0 if not ax.yaxis_inverted() else 1.0
+                    yy = base + (dn if base == 0 else -dn)
+                    if fill:
+                        ax.fill_between(g, base, yy, color=col, alpha=alpha, linewidth=0, transform=T, zorder=1.5)
+                    ax.plot(g, yy, color=col, lw=lw, transform=T, zorder=1.6)
+                else:
+                    T = blend(ax.transAxes, ax.transData)
+                    base = 0.0 if not ax.xaxis_inverted() else 1.0
+                    xx = base + (dn if base == 0 else -dn)
+                    if fill:
+                        ax.fill_betweenx(g, base, xx, color=col, alpha=alpha, linewidth=0, transform=T, zorder=1.5)
+                    ax.plot(xx, g, color=col, lw=lw, transform=T, zorder=1.6)
+    ax.set_xlim(xl)
+    ax.set_ylim(yl)
 
 
 # ----------------------------------------------------------------- histogram
@@ -2524,6 +2635,8 @@ def draw_panel(fig, ax, c, df, groups):
         ax.invert_xaxis()
     if c.get("yinvert"):
         ax.invert_yaxis()
+    if kind in ("scatter", "linemarkers", "line", "step"):
+        _marginal_kde(fig, ax, c)
     if c.get("minor", True):
         if kind not in CATEGORICAL and ax.get_xscale() == "linear":
             ax.xaxis.set_minor_locator(AutoMinorLocator())

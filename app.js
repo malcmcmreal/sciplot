@@ -1,7 +1,7 @@
 // SciPlot front end. All plotting happens in plotter.py (matplotlib via Pyodide);
 // this file handles the controls, file loading and the interactive overlay.
 
-const PY_VERSION = 40;          // bump with ?v= in index.html when plotter.py changes
+const PY_VERSION = 41;          // bump with ?v= in index.html when plotter.py changes
 const PREVIEW_DPI = 200;
 const LS_KEY = 'sciplot-settings';
 
@@ -735,6 +735,7 @@ function updateBadges() {
   if ($('hlines').value || $('vlines').value || $('oneone').checked) s.push('fixed lines');
   if (getSeries().some((x) => x.fit)) s.push('fit' + (+$('ci').value ? ` ${$('ci').value}% band` : ''));
   if ($('groupstats').checked) s.push('group ' + $('groupstat').value);
+  if ($('kdem').value !== 'none' && ['scatter', 'linemarkers', 'line', 'step'].includes(k)) s.push('KDE ' + ({ x: 'X', y: 'Y', both: 'X+Y' })[$('kdem').value]);
   set('stats', s.join(' · '));
   const a = [];
   if ($('xlog').checked || $('ylog').checked) a.push('log ' + [$('xlog').checked && 'X', $('ylog').checked && 'Y'].filter(Boolean).join('+'));
@@ -772,6 +773,8 @@ function updateVisibility() {
   $('radtopRow').hidden = $('radtrans').value !== 'log';
   $('radrelRow').hidden = $('radtrans').value !== 'log' || !$('radtop').checked;
   $('radAxesHint').hidden = !radial;
+  $('kdemSec').hidden = !['scatter', 'linemarkers', 'line', 'step'].includes(k);
+  $('kdemRows').hidden = $('kdem').value === 'none';
   $('xmin').disabled = radial; $('xmin').placeholder = radial ? '0' : 'min';
   {   // a radial plot has no statistics lines, fits or vectors; its series are ages ± errors
     const st = document.querySelector('#plotTabs button[data-tt="stats"]');
