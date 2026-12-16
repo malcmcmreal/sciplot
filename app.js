@@ -1,7 +1,7 @@
 // SciPlot front end. All plotting happens in plotter.py (matplotlib via Pyodide);
 // this file handles the controls, file loading and the interactive overlay.
 
-const PY_VERSION = 41;          // bump with ?v= in index.html when plotter.py changes
+const PY_VERSION = 42;          // bump with ?v= in index.html when plotter.py changes
 const PREVIEW_DPI = 200;
 const LS_KEY = 'sciplot-settings';
 
@@ -151,17 +151,62 @@ $('pasteLoad').addEventListener('click', () => {
 });
 // ---------------------------------------------------------------- calculated columns
 function getCalc() {
-  return [...document.querySelectorAll('.calc-row')].map((r) => ({
-    name: r.querySelector('.c-name').value.trim(), expr: r.querySelector('.c-expr').value.trim(),
-    ...(r.dataset.fx ? { fx: true } : {}),
-  })).filter((c) => c.name && c.expr);
+  return [...document.querySelectorAll('.calc-row')].map((r) => (r.dataset.paste
+    ? { name: r.querySelector('.c-name').value.trim(), paste: r.querySelector('.c-paste').value,
+      hdr: r.querySelector('.c-hdr').checked }
+    : {
+      name: r.querySelector('.c-name').value.trim(), expr: r.querySelector('.c-expr').value.trim(),
+      ...(r.dataset.fx ? { fx: true } : {}),
+    })).filter((c) => c.name && (c.expr || (c.paste !== undefined && c.paste.trim())));
+}
+// ---- pasted columns: values copied from Excel (or anywhere), matched to the table's rows in order
+const isNumCell = (t) => /^[\s\u2212+-]*(\d[\d,. \u00a0]*([eE][+-]?\d+)?|\.\d+)\s*$/.test(t);
+function pasteLines(text) {
+  const lines = text.replace(/\r\n?/g, '\n').split('\n');
+  while (lines.length && !lines[lines.length - 1].trim()) lines.pop();
+  return lines;
+}
+// a first line that is text above numbers is taken as the column's heading
+function looksLikeHeading(lines) {
+  if (lines.length < 2 || isNumCell(lines[0]) || !lines[0].trim()) return false;
+  const rest = lines.slice(1).filter((t) => t.trim());
+  return rest.length > 0 && rest.filter(isNumCell).length >= 0.8 * rest.length;
+}
+function setPasteText(r, text, forceHdr) {
+  const lines = pasteLines(text);
+  const name = r.querySelector('.c-name');
+  const hdr = forceHdr ?? looksLikeHeading(lines);
+  r.querySelector('.c-hdr').checked = hdr;
+  if (hdr && (!name.value.trim() || /^pasted( \d+)?$/.test(name.value.trim()))) name.value = uniqueCalcName(lines[0].trim());
+  r.querySelector('.c-paste').value = lines.join('\n');
+}
+// pasting several columns (tab-separated, as Excel copies a block) makes one pasted column each
+function handleBlockPaste(r, text) {
+  const lines = pasteLines(text);
+  const ncol = Math.max(...lines.map((l) => l.split('\t').length));
+  if (ncol < 2) { setPasteText(r, text); return; }
+  const cols = Array.from({ length: ncol }, (_, j) => lines.map((l) => (l.split('\t')[j] ?? '').trim()).join('\n'));
+  // one heading row for the whole block: if any column clearly has a heading, all do
+  const hdrAll = cols.some((t) => looksLikeHeading(pasteLines(t)));
+  let row = r;
+  cols.forEach((t, j) => {
+    if (j > 0) row = addCalcRow({ name: uniqueCalcName('pasted'), paste: '' }, row);
+    row.querySelector('.c-name').value = j === 0 && r.querySelector('.c-name').value.trim() && !/^pasted/.test(r.querySelector('.c-name').value.trim())
+      ? r.querySelector('.c-name').value : uniqueCalcName('pasted');
+    setPasteText(row, t, hdrAll);
+  });
 }
 function addCalcRow(c = {}, after = null) {
   const r = document.createElement('div');
   r.className = 'calc-row';
   if (c.fx) r.dataset.fx = '1';
+  const pasted = c.paste !== undefined;
+  if (pasted) r.dataset.paste = '1';
   r.innerHTML = `<input type="text" class="c-name" placeholder="name" spellcheck="false" value="${esc(c.name || '')}">
-    <input type="text" class="c-expr" placeholder='formula, e.g. "Dpar" / "Dper"' spellcheck="false" value="${esc(c.expr || '')}">
+    ${pasted
+    ? `<div class="c-pastebox"><textarea class="c-paste" rows="3" spellcheck="false" placeholder="Paste a column here (Ctrl/⌘+V), one value per row, in the same row order as the data table. Several columns copied together become one pasted column each.">${esc(c.paste || '')}</textarea>
+      <label class="check c-hdrlab" title="Use the first pasted line as the column name rather than as a value"><input type="checkbox" class="c-hdr" ${c.hdr ? 'checked' : ''}> First line is the heading</label></div>`
+    : `<input type="text" class="c-expr" placeholder='formula, e.g. "Dpar" / "Dper"' spellcheck="false" value="${esc(c.expr || '')}">`}
     <div class="c-res"></div>
     <div class="c-btns">
       <button type="button" data-act="up" title="Move up (formulas can use columns above them)">↑</button>
@@ -177,13 +222,25 @@ function addCalcRow(c = {}, after = null) {
     else if (act === 'down' && r.nextElementSibling) r.nextElementSibling.after(r);
     else if (act === 'dup') {
       const n = r.querySelector('.c-name').value.trim();
-      addCalcRow({ name: uniqueCalcName(n ? `${n} copy` : 'new'), expr: r.querySelector('.c-expr').value }, r);
+      addCalcRow(r.dataset.paste
+        ? { name: uniqueCalcName(n ? `${n} copy` : 'pasted'), paste: r.querySelector('.c-paste').value, hdr: r.querySelector('.c-hdr').checked }
+        : { name: uniqueCalcName(n ? `${n} copy` : 'new'), expr: r.querySelector('.c-expr').value }, r);
     }
     calcEmptyState();
     applyCalc();
   });
   r.addEventListener('input', () => { clearTimeout(calcTimer); calcTimer = setTimeout(applyCalc, 700); });
-  r.querySelector('.c-expr').addEventListener('focus', (e) => { lastExpr = e.target; });
+  if (pasted) {
+    r.querySelector('.c-paste').addEventListener('paste', (e) => {
+      const t = e.clipboardData?.getData('text/plain');
+      if (t === undefined) return;
+      e.preventDefault();
+      handleBlockPaste(r, t);
+      calcEmptyState();
+      clearTimeout(calcTimer); applyCalc();
+    });
+    r.querySelector('.c-hdr').addEventListener('change', () => { clearTimeout(calcTimer); applyCalc(); });
+  } else r.querySelector('.c-expr').addEventListener('focus', (e) => { lastExpr = e.target; });
   if (after) after.after(r); else $('calcList').appendChild(r);
   calcEmptyState();
   return r;
@@ -206,7 +263,9 @@ function calcResults(stats) {
     const s = stats?.[n];
     box.classList.remove('bad');
     const tag = r.dataset.fx ? '<span class="tag" title="Made by ƒ Formula… in a column menu">menu</span>' : '';
-    if (!n || !r.querySelector('.c-expr').value.trim()) { box.innerHTML = tag + '<span class="hint">name + formula</span>'; return; }
+    const ptag = r.dataset.paste ? '<span class="tag" title="Values pasted into SciPlot">pasted</span>' : '';
+    const filled = r.dataset.paste ? r.querySelector('.c-paste').value.trim() : r.querySelector('.c-expr').value.trim();
+    if (!n || !filled) { box.innerHTML = tag + ptag + `<span class="hint">${r.dataset.paste ? 'name + paste values' : 'name + formula'}</span>`; return; }
     if (!s) { box.innerHTML = tag; return; }
     if (!s.ok) { box.classList.add('bad'); box.textContent = s.error; return; }
     const scale = Math.max(Math.abs(s.min ?? 0), Math.abs(s.max ?? 0));
@@ -216,8 +275,8 @@ function calcResults(stats) {
     const txt = s.mean !== undefined
       ? (s.n ? `n ${s.n}${s.missing ? ` (${s.missing} blank)` : ''} · mean ${g(s.mean)} · ${g(s.min)} … ${g(s.max)}` : 'no numeric values – check the formula')
       : `${s.levels} distinct values`;
-    box.innerHTML = tag + esc(txt);
-    box.title = `First values: ${(s.first || []).join(', ')}`;
+    box.innerHTML = tag + ptag + esc(txt) + (s.note ? `<br><span class="c-note">${esc(s.note)}</span>` : '');
+    box.title = `First values: ${(s.first || []).join(', ')}` + (s.note ? `\n${s.note}` : '');
   });
 }
 function insertInFormula(text) {
@@ -424,6 +483,10 @@ function applyCalc() {
   } catch (e) { showError(e); }
 }
 $('calcAdd').addEventListener('click', () => { const r = addCalcRow({ name: uniqueCalcName('new') }); r.querySelector('.c-expr').focus(); });
+$('calcPaste').addEventListener('click', () => {
+  const r = addCalcRow({ name: uniqueCalcName('pasted'), paste: '' });
+  r.querySelector('.c-paste').focus();
+});
 $('allsheets').addEventListener('change', () => { excluded.clear(); exclBySheet = {}; curFile && py && loadData(); });
 let sheetcolTimer = null;
 $('sheetcol').addEventListener('input', () => { clearTimeout(sheetcolTimer); sheetcolTimer = setTimeout(() => { if ($('allsheets').checked && curFile && py) loadData(); }, 700); });

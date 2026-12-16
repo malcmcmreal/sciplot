@@ -71,6 +71,8 @@ Under **Axes → Titles & labels → Title & axis-title size and position**, eac
 
 ## Calculated columns
 
+**Pasted columns:** *+ Paste a column* adds a column by pasting values copied from Excel or anywhere else, one value per row, matched to the data table's rows in order. A text first line above numbers is taken as the column's name (tick or untick *First line is the heading*). Copying several Excel columns at once makes one pasted column each. Decimal commas and thousands separators are understood. If the count doesn't match the table, the column is padded with blanks or trimmed, and the panel says so. Pasted columns are saved with the plot, projects and links, and formulas can use them.
+
 The **Calculated columns** panel sits under the figure, above the data table. Each column has a name and a formula, and shows its result as you type (count, mean and range, or the error). Columns can be moved up or down (a formula can use columns above it), duplicated or removed. They appear in every column menu and in the data table (orange headings), and are saved with the plot.
 
 - **From a recipe…** starts common columns: ratio, difference, sum, row mean, z-score, 0–1 scaling, log₁₀, a value minus its group's mean (e.g. per sheet), group mean, percentile rank, folding angles to ±90°, a 0/1 flag, or binning into classes.

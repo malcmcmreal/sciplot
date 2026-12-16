@@ -318,10 +318,15 @@ def add_columns(calc_json):
     DATA["sheetdf"] = {}
     for item in json.loads(calc_json or "[]"):
         name, expr = str(item.get("name", "")).strip(), str(item.get("expr", "")).strip()
-        if not name or not expr:
+        pasted = "paste" in item
+        if not name or (not expr and not pasted):
             continue
+        note = ""
         try:
-            df[name] = eval_formula(expr, df)
+            if pasted:
+                df[name], note = _pasted_column(item, len(df))
+            else:
+                df[name] = eval_formula(expr, df)
             v = df[name]
             if pd.api.types.is_numeric_dtype(v) and not pd.api.types.is_bool_dtype(v):
                 f = v.astype(float)
@@ -334,6 +339,8 @@ def add_columns(calc_json):
             else:
                 stats[name] = {"ok": True, "n": int(v.notna().sum()), "missing": int(v.isna().sum()),
                                "levels": int(v.nunique()), "first": [_fmt_cell(x) for x in v.head(3)]}
+            if note:
+                stats[name]["note"] = note
         except Exception as e:  # report and carry on with the other columns
             msg = str(e).replace("__c[", "[")
             msgs.append(f"{name}: {type(e).__name__ if not msg else msg}")
@@ -342,6 +349,54 @@ def add_columns(calc_json):
                                   keep_base=True, calc_msgs=msgs))
     out["calc_stats"] = stats
     return _dumps(out)
+
+
+def _paste_values(text, header=False):
+    """Cells of one pasted column (e.g. copied from Excel): one per line; blank lines stay blank."""
+    lines = str(text or "").replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    while lines and not lines[-1].strip():
+        lines.pop()
+    if header and lines:
+        lines = lines[1:]
+    return [ln.strip() for ln in lines]
+
+
+def _pasted_column(item, nrows):
+    """A column pasted by the user, matched to the table's rows in order. Numbers (also with a
+    decimal comma or thousands separators as Excel copies them) become a numeric column."""
+    vals = _paste_values(item.get("paste"), bool(item.get("hdr")))
+    note = ""
+    if len(vals) < nrows:
+        k = nrows - len(vals)
+        note = f"{len(vals)} values for {nrows} rows: the last {k} {'is' if k == 1 else 'are'} blank"
+        vals = vals + [""] * (nrows - len(vals))
+    elif len(vals) > nrows:
+        k = len(vals) - nrows
+        note = f"{len(vals)} values for {nrows} rows: the last {k} {'was' if k == 1 else 'were'} left out"
+        vals = vals[:nrows]
+    s = pd.Series(vals, dtype=object).replace("", np.nan)
+    filled = s.dropna()
+
+    # what a comma means is decided for the whole column, as Excel copies it in one locale:
+    # thousands separator when "." is the decimal point, otherwise a decimal comma
+    txt = [str(t).replace(" ", "").replace("\u00a0", "") for t in filled]
+    has_dot = any("." in t for t in txt)
+    commas = [t for t in txt if "," in t]
+    thousands = has_dot or (bool(commas) and all(re.fullmatch(r"[-\u2212]?[1-9]\d{0,2}(,\d{3})+", t) for t in commas))
+
+    def num(t):
+        t = str(t).replace("\u2212", "-").replace(" ", "").replace("\u00a0", "")
+        if "," in t:                          # "0,605" or "12,5" can never be thousands
+            grouped = re.fullmatch(r"-?[1-9]\d{0,2}(,\d{3})+(\.\d+)?", t)
+            t = t.replace(",", "") if (thousands and grouped) else t.replace(",", ".")
+        return pd.to_numeric(t, errors="coerce")
+    nums = filled.map(num)
+    if len(filled) and nums.notna().mean() >= 0.9:                 # numeric column (a few stray cells → blank)
+        bad = int(nums.isna().sum())
+        if bad:
+            note = (note + "; " if note else "") + f"{bad} non-numeric cell(s) left blank"
+        return s.map(lambda t: num(t) if pd.notna(t) else np.nan).astype(float).values, note
+    return s.values, note
 
 
 def _finish_load(df, raw_rows, sheets, sheet, skipped, keep_base=False, calc_msgs=None):

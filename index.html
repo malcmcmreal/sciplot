@@ -6,7 +6,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>SciPlot – publication-ready plots from your data, in the browser</title>
   <meta name="description" content="Make publication-quality x–y plots, bar charts and histograms from CSV, TXT or Excel files with matplotlib, running in your browser. Your data never leaves your computer.">
-  <link rel="stylesheet" href="style.css?v=29">
+  <link rel="stylesheet" href="style.css?v=30">
   <script src="https://cdn.jsdelivr.net/pyodide/v0.27.2/full/pyodide.js"></script>
 </head>
 <body>
@@ -687,8 +687,8 @@
 
       <div class="datapanel calcpanel" id="calcPanel" hidden>
         <div class="calc-head">
-          <h2>Calculated columns</h2>
-          <span class="hint">New columns made from others. They appear in every column menu, in the data table (orange headings) and are saved with the plot.</span>
+          <h2>Calculated &amp; pasted columns</h2>
+          <span class="hint">New columns made from others, or pasted in (e.g. copied from Excel; values go to rows in the data table's order). They appear in every column menu, in the data table (orange headings) and are saved with the plot.</span>
           <span class="spacer"></span>
           <select id="calcTemplate" title="Start a column from a common recipe">
             <option value="">+ From a recipe…</option>
@@ -707,10 +707,11 @@
             <option value='bin'>Bin A into classes of width w</option>
           </select>
           <button type="button" id="calcAdd" class="small">+ Add column</button>
+          <button type="button" id="calcPaste" class="small" title="Add a column by pasting values copied from Excel or elsewhere">+ Paste a column</button>
         </div>
         <div class="calc-cols"><span>Name</span><span>Formula</span><span>Result</span><span></span></div>
         <div id="calcList"></div>
-        <p class="hint calc-empty" id="calcEmpty">No calculated columns yet. Add one, start from a recipe, or pick <b>ƒ Formula…</b> in any column menu.</p>
+        <p class="hint calc-empty" id="calcEmpty">No calculated columns yet. Add one, start from a recipe, pick <b>ƒ Formula…</b> in any column menu, or <b>paste a column</b> of values copied from Excel.</p>
         <div class="err" id="calcErr"></div>
         <details class="sub calc-help" id="calcHelp">
           <summary>Insert columns &amp; functions (click to add to the formula you're editing)</summary>
@@ -938,6 +939,6 @@
       Source and issues: <a href="https://github.com/malcmcmreal/sciplot">github.com/malcmcmreal/sciplot</a>.</p>
   </footer>
 
-  <script type="module" src="app.js?v=57"></script>
+  <script type="module" src="app.js?v=58"></script>
 </body>
 </html>
